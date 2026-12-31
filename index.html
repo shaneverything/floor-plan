@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Floor Plan Maker</title>
+<meta name="claude:search" content="A simple floor plan maker for single or double storey homes. Choose how many bedrooms and living areas you want, then drag each room around a grid plan and resize it. A drafting-style house layout planner.">
+<style>
+:root{--bg:#eef1f4;--card:#fff;--ink:#17222e;--mute:#5b6a7a;--line:#cdd6df;--grid:#dbe2e9;--acc:#1f5fbf;--bed:#cfe0f7;--liv:#f6dfb4;--st:#d8d8de;--bad:#c62f2f}
+@media(prefers-color-scheme:dark){:root{--bg:#10161d;--card:#19222c;--ink:#e8eef5;--mute:#9aabbc;--line:#33414f;--grid:#26323e;--acc:#6ea8ff;--bed:#27456b;--liv:#6a5225;--st:#444450;--bad:#ff7070}}
+html,body{overscroll-behavior:none}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
+main{max-width:620px;margin:auto;padding:16px}
+h1{font-size:1.35rem;margin:0 0 12px}
+button{font:inherit;min-height:44px;min-width:44px;padding:6px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);cursor:pointer}
+button.on,button.go{background:var(--acc);border-color:var(--acc);color:var(--card);font-weight:600}
+button:disabled{opacity:.4;cursor:default}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>Floor Plan Maker</h1>
+
+<style>
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.q{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:16px;flex-wrap:wrap}
+.q output{display:inline-block;width:2.2em;text-align:center;font-size:1.25rem;font-weight:700}
+.go{width:100%}
+.card h2{font-size:1rem;margin:0 0 8px;border-top:1px solid var(--line);padding-top:12px}
+</style>
+<section id="setup" class="card">
+  <div class="q"><span>How many storeys?</span><span class="row"><button data-s="1">Single</button><button data-s="2">Double</button></span></div>
+  <div id="counts"></div>
+  <button class="go" id="make">Create floor plan</button>
+</section>
+
+<style>
+#bar{justify-content:space-between;margin-bottom:8px}
+svg{display:block;width:100%;max-height:65vh;touch-action:none;overscroll-behavior:contain;background:var(--card);border:2px solid var(--ink);border-radius:4px;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.g{stroke:var(--grid);stroke-width:.03}
+.room{cursor:grab}
+.room rect{stroke:var(--ink);stroke-width:.1}
+.bed rect{fill:var(--bed)}.liv rect{fill:var(--liv)}.stairs rect{fill:var(--st)}
+.room.clash rect{stroke:var(--bad);stroke-dasharray:.3 .2}
+.room.sel rect{stroke:var(--acc);stroke-width:.2}
+.room text{fill:var(--ink);text-anchor:middle;pointer-events:none;font-size:.5px}
+.room text.d{font-size:.4px;opacity:.75}
+#panel{margin-top:10px;min-height:96px}
+#msg{color:var(--mute);font-size:.9rem;margin:8px 0}
+</style>
+<section id="plan" hidden>
+  <div class="row" id="bar">
+    <span class="row" id="floors"></span>
+    <span class="row"><button id="undo">Undo</button><button id="edit">Change rooms</button><button id="photo" class="go">Save as photo</button></span>
+  </div>
+  <svg id="svg" viewBox="0 0 14 18" aria-label="Floor plan, 14 by 18 metres"></svg>
+  <div id="msg"></div>
+  <div id="panel"></div>
+  <div id="shot" hidden><p id="shotmsg"></p><img id="img" alt="Picture of the floor plan" style="width:100%;border:1px solid var(--line)"></div>
+</section>
+<div style="margin-top:16px;text-align:center"><button id="reset">Start over</button></div>
+</main>
+
+<script>
+const W=14,H=18,KEY='floorplan-v1',$=id=>document.getElementById(id),svg=$('svg');
+const fresh=()=>({storeys:1,n:{beds:[3,0],livs:[1,0]},rooms:[],floor:0,view:'setup'});
+let armed=0,st=fresh(),sel=null,drag=null,hist=[];
+
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(st))}catch(e){}};
+const snap=v=>Math.round(v*2)/2;
+const clamp=r=>{r.x=Math.max(0,Math.min(W-r.w,r.x));r.y=Math.max(0,Math.min(H-r.h,r.y))};
+const hit=(a,b)=>a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
+const onFloor=(r,f)=>r.type==='stairs'||r.f===f;
+const remember=()=>{hist.push(JSON.stringify(st.rooms));if(hist.length>50)hist.shift()};
+
+function place(r){
+  for(let y=0;y<=H-r.h;y+=.5)for(let x=0;x<=W-r.w;x+=.5){
+    r.x=x;r.y=y;
+    if(!st.rooms.some(o=>(r.type==='stairs'||onFloor(o,r.f))&&hit(r,o)))return;
+  }
+  r.x=r.y=0;
+}
+// Adds or removes only the difference, so rooms already placed stay put.
+function sync(){
+  const two=st.storeys===2;
+  if(!two){st.floor=0;st.rooms.forEach(r=>r.f=0);st.rooms=st.rooms.filter(r=>r.type!=='stairs')}
+  for(const [type,key] of [['liv','livs'],['bed','beds']])for(const f of two?[0,1]:[0]){
+    const have=st.rooms.filter(r=>r.type===type&&r.f===f).sort((a,b)=>a.n-b.n),count=st.n[key][f];
+    have.slice(count).forEach(r=>st.rooms.splice(st.rooms.indexOf(r),1));
+    for(let i=have.length;i<count;i++){
+      let n=1;while(st.rooms.some(r=>r.type===type&&r.n===n))n++;
+      const r={id:type+n,type,n,f,w:type==='bed'?3.5:5,h:type==='bed'?3.5:4,x:0,y:0};
+      place(r);st.rooms.push(r);
+    }
+  }
+  if(two&&!st.rooms.some(r=>r.type==='stairs')){
+    const r={id:'stairs',type:'stairs',n:1,f:0,w:2,h:3,x:0,y:0};place(r);st.rooms.push(r);
+  }
+}
+const recount=()=>{for(const [t,k] of [['bed','beds'],['liv','livs']])st.n[k]=[0,1].map(f=>st.rooms.filter(r=>r.type===t&&r.f===f).length)};
+function setStoreys(s){
+  if(s===st.storeys)return;
+  const n=st.n,total=k=>n[k][0]+n[k][1];
+  if(s===1){st.split=JSON.parse(JSON.stringify(n));for(const k in n)n[k]=[total(k),0]}
+  else{
+    const old=st.split,same=old&&Object.keys(n).every(k=>old[k][0]+old[k][1]===total(k));
+    st.n=same?old:{beds:[0,total('beds')],livs:[total('livs'),0]};
+  }
+  st.storeys=s;
+}
+function counts(){
+  return (st.storeys===2?['Ground floor','Upstairs']:['']).map((title,f)=>(title?`<h2>${title}</h2>`:'')+[['beds','Bedrooms'],['livs','Living areas']].map(([k,t])=>`<div class="q"><span>${t}</span><span><button data-k="${k}" data-fl="${f}" data-d="-1" aria-label="Fewer ${t} ${title}">−</button><output>${st.n[k][f]}</output><button data-k="${k}" data-fl="${f}" data-d="1" aria-label="More ${t} ${title}">+</button></span></div>`).join('')).join('');
+}
+// Draws every floor side by side on one canvas.
+function picture(){
+  const S=50,pad=30,floors=st.storeys,c=document.createElement('canvas');
+  c.width=pad+floors*(W*S+pad);c.height=H*S+100;
+  const g=c.getContext('2d');
+  g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.textAlign='center';g.textBaseline='middle';
+  for(let f=0;f<floors;f++){
+    const X=pad+f*(W*S+pad),Y=70;
+    g.fillStyle='#17222e';g.font='bold 30px system-ui,sans-serif';g.fillText(floors===1?'Floor plan':f?'Upstairs':'Ground floor',X+W*S/2,35);
+    g.strokeStyle='#dbe2e9';g.lineWidth=1;g.beginPath();
+    for(let i=1;i<W;i++){g.moveTo(X+i*S,Y);g.lineTo(X+i*S,Y+H*S)}
+    for(let i=1;i<H;i++){g.moveTo(X,Y+i*S);g.lineTo(X+W*S,Y+i*S)}
+    g.stroke();
+    g.strokeStyle='#17222e';g.lineWidth=4;g.strokeRect(X,Y,W*S,H*S);
+    for(const r of st.rooms.filter(r=>onFloor(r,f))){
+      const x=X+r.x*S,y=Y+r.y*S,w=r.w*S,h=r.h*S;
+      g.fillStyle={bed:'#cfe0f7',liv:'#f6dfb4',stairs:'#d8d8de'}[r.type];g.fillRect(x,y,w,h);
+      g.lineWidth=5;g.strokeRect(x,y,w,h);
+      g.fillStyle='#17222e';g.font='24px system-ui,sans-serif';g.fillText(name(r),x+w/2,y+h/2-10,w-8);
+      g.font='18px system-ui,sans-serif';g.fillText(r.w+' × '+r.h+' m',x+w/2,y+h/2+18,w-8);
+    }
+  }
+  return c;
+}
+async function savePhoto(){
+  const c=picture();
+  $('img').src=c.toDataURL('image/png');$('shot').hidden=false;
+  const manual='To save it, press and hold the picture (or right-click it) and choose save.';
+  $('shotmsg').textContent=manual;
+  const dl=await window.claude?.use?.('downloads');
+  if(!dl){
+    if(!window.claude){const l=document.createElement('a');l.href=$('img').src;l.download='floor-plan.png';l.click()} // hosted outside Claude
+    return;
+  }
+  try{
+    await dl.save({filename:'floor-plan.png',data:await new Promise(r=>c.toBlob(r,'image/png'))});
+    $('shotmsg').textContent='Photo saved.';
+  }catch(e){$('shotmsg').textContent='The photo was not saved. '+manual}
+}
+const name=r=>r.type==='stairs'?'Stairs':(r.type==='bed'?'Bedroom ':'Living ')+r.n;
+
+function draw(){
+  $('setup').hidden=st.view!=='setup';
+  $('plan').hidden=st.view!=='plan';
+  $('counts').innerHTML=counts();
+  $('make').disabled=!Object.values(st.n).some(a=>a[0]||a[1]);
+  document.querySelectorAll('[data-s]').forEach(b=>b.className=+b.dataset.s===st.storeys?'on':'');
+  $('make').textContent=st.rooms.length?'Update floor plan':'Create floor plan';
+  if(st.view!=='plan')return;
+  $('floors').innerHTML=(st.storeys===2?['Ground','Upstairs']:['Ground floor']).map((t,i)=>`<button data-f="${i}" class="${i===st.floor?'on':''}">${t}</button>`).join('');
+  const rooms=st.rooms.filter(r=>onFloor(r,st.floor));
+  rooms.sort((a,b)=>(a.id===sel)-(b.id===sel));
+  let h='';
+  for(let i=1;i<W;i++)h+=`<line class="g" x1="${i}" y1="0" x2="${i}" y2="${H}"/>`;
+  for(let i=1;i<H;i++)h+=`<line class="g" x1="0" y1="${i}" x2="${W}" y2="${i}"/>`;
+  let clashes=false;
+  for(const r of rooms){
+    const c=rooms.some(o=>o!==r&&hit(r,o));clashes=clashes||c;
+    const cx=r.x+r.w/2,cy=r.y+r.h/2,small=r.w<2.5;
+    h+=`<g class="room ${r.type}${c?' clash':''}${r.id===sel?' sel':''}" data-id="${r.id}"><rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}"/><text x="${cx}" y="${cy}"${small?' class="d"':''}>${name(r)}</text><text class="d" x="${cx}" y="${cy+.6}">${r.w} × ${r.h} m</text></g>`;
+  }
+  svg.innerHTML=h;
+  $('msg').textContent=clashes?'Some rooms overlap (dashed red outline).':'Drag a room to move it. Each square is 1 m.';
+  $('undo').disabled=!hist.length;
+  const r=rooms.find(r=>r.id===sel);
+  let p='';
+  if(r){
+    const b=(a,t)=>`<button data-a="${a}">${t}</button>`;
+    p=`<b>${name(r)}</b><div class="row">`;
+    if(r.type==='bed')p+=b('smaller','Smaller')+b('bigger','Bigger');
+    else p+=b('w-','Width −')+b('w+','Width +')+b('h-','Length −')+b('h+','Length +')+b('rot','Rotate');
+    if(st.storeys===2&&r.type!=='stairs')p+=b('floor',r.f?'Move downstairs':'Move upstairs');
+    p+='</div>';
+  }
+  $('panel').innerHTML=p;
+}
+const commit=()=>{$('shot').hidden=true;save();draw()};
+
+function point(e){const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());return p}
+svg.addEventListener('pointerdown',e=>{
+  if(drag)return;
+  const g=e.target.closest('.room');
+  if(!g){sel=null;draw();return}
+  sel=g.dataset.id;
+  const r=st.rooms.find(r=>r.id===sel),p=point(e);
+  drag={r,dx:p.x-r.x,dy:p.y-r.y,pid:e.pointerId,before:JSON.stringify(st.rooms),moved:false};
+  svg.setPointerCapture(e.pointerId);draw();
+});
+svg.addEventListener('pointermove',e=>{
+  if(!drag||e.pointerId!==drag.pid)return;
+  const p=point(e),r=drag.r,ox=r.x,oy=r.y;
+  r.x=snap(p.x-drag.dx);r.y=snap(p.y-drag.dy);clamp(r);
+  if(r.x!==ox||r.y!==oy){drag.moved=true;draw()}
+});
+const end=e=>{
+  if(!drag||e.pointerId!==drag.pid)return;
+  if(drag.moved)hist.push(drag.before);
+  drag=null;commit();
+};
+svg.addEventListener('pointerup',end);
+svg.addEventListener('pointercancel',end);
+// A finger anywhere on the plan must never scroll or move the page.
+for(const t of ['touchstart','touchmove','gesturestart','dblclick'])svg.addEventListener(t,e=>e.preventDefault(),{passive:false});
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  const d=b.dataset;
+  // Start over takes two taps, so one stray touch cannot wipe the plan.
+  const rs=$('reset'),disarm=()=>{clearTimeout(armed);armed=0;rs.textContent='Start over';rs.className=''};
+  if(b===rs){
+    if(!armed){rs.textContent='Tap again to erase everything';rs.className='on';armed=setTimeout(disarm,4000);return}
+    disarm();st=fresh();hist=[];sel=null;commit();scrollTo(0,0);return;
+  }
+  if(armed)disarm();
+  if(b.id==='photo'){savePhoto();return}
+  if(d.s)setStoreys(+d.s);
+  else if(d.k){const a=st.n[d.k],f=+d.fl,max=d.k==='beds'?8:4;if(+d.d<0)a[f]=Math.max(0,a[f]-1);else if(a[f]<max)a[f]++}
+  else if(b.id==='make'){if(st.rooms.length)remember();sync();st.view='plan';sel=null}
+  else if(b.id==='edit'){st.view='setup';hist=[];recount()}
+  else if(b.id==='undo'){if(hist.length){st.rooms=JSON.parse(hist.pop())}}
+  else if(d.f){st.floor=+d.f;sel=null}
+  else if(d.a){
+    const r=st.rooms.find(r=>r.id===sel);if(!r)return;
+    remember();
+    if(d.a==='floor'){r.f=1-r.f;st.floor=r.f}
+    else if(d.a==='rot')[r.w,r.h]=[r.h,r.w];
+    else if(d.a==='bigger'||d.a==='smaller'){r.w=r.h=Math.max(2.5,Math.min(6,r.w+(d.a==='bigger'?.5:-.5)))}
+    else{
+      const k=d.a[0],other=k==='w'?r.h:r.w,step=d.a[1]==='+'?.5:-.5;
+      let v=r[k]+step;if(v===other)v+=step; // living areas stay rectangular
+      if(v>=2.5&&v<=10)r[k]=v;
+    }
+    clamp(r);
+  }
+  // Keep the settings consistent with what Undo restored.
+  if(b.id==='undo'){st.storeys=st.rooms.some(r=>r.type==='stairs')?2:1;if(st.storeys===1)st.floor=0;recount()}
+  commit();
+});
+
+function start(d){
+  let saved=d&&d.rooms?d:null;
+  if(!saved)try{saved=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+  if(saved&&saved.rooms){
+    st=saved;
+    if(!st.n){st.n={beds:[st.beds,0],livs:[st.livs,0]};if(st.rooms.length)recount()}
+  }
+  draw();
+}
+window.claude?.hot?.snapshot(()=>st);
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+</script>
+</body>
+</html>
